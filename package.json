@@ -1,0 +1,34 @@
+{
+  "name": "model-usage-monitor",
+  "version": "1.0.0",
+  "description": "Live local dashboard for model usage: Claude, Antigravity and local Splash models, usage + account limits",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "start:no-open": "node server.js --no-open",
+    "autostart": "bash scripts/autostart.sh",
+    "autostart:enable": "bash scripts/autostart.sh enable",
+    "autostart:disable": "bash scripts/autostart.sh disable",
+    "autostart:status": "bash scripts/autostart.sh status"
+  },
+  "keywords": [
+    "claude",
+    "antigravity",
+    "splash",
+    "llm",
+    "usage",
+    "dashboard"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jpgoodland-com/model-usage-monitor.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ccusage": "^20.1.3"
+  }
+}

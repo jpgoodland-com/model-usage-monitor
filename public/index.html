@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Model Usage Monitor</title>
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>" />
+</head>
+<body>
+  <header>
+    <div class="title">
+      <h1>Model Usage Monitor</h1>
+      <div id="global-status" class="global-status">
+        <span id="status-dot" class="dot"></span>
+        <span id="status-text">loading…</span>
+      </div>
+    </div>
+    <div class="controls">
+      <span id="auto-label" class="auto-label" title="Auto-refresh interval — change it in Settings">auto: 20s</span>
+      <button id="refresh-btn" type="button" title="Refresh now">⟳ Refresh</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button type="button" class="tab active" data-tab="usage">Usage</button>
+    <button type="button" class="tab" data-tab="performance">Performance</button>
+    <button type="button" class="tab" data-tab="settings">Settings</button>
+  </nav>
+
+  <main>
+    <div id="tab-usage" class="tab-panel active">
+      <div class="usage-grid">
+        <section id="claude-section" class="provider"></section>
+        <section id="antigravity-section" class="provider"></section>
+        <section id="splash-section" class="provider"></section>
+      </div>
+    </div>
+    <div id="tab-performance" class="tab-panel"></div>
+    <div id="tab-settings" class="tab-panel"></div>
+  </main>
+
+  <footer>
+    <span>All data stays on this machine. Claude limits via the local Claude Code login; Antigravity quota via the <code>agy</code> CLI; Splash &amp; local-model performance via its local <code>/status</code> API.</span>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
