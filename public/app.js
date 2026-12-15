@@ -7,6 +7,7 @@ const state = {
   settings: null,
   timer: null,
   intervalMs: Number(localStorage.getItem('aum.intervalMs') ?? 20000),
+  timeframeDays: Number(localStorage.getItem('aum.timeframeDays') ?? 7),
   activeTab: localStorage.getItem('aum.tab') || 'usage',
   selectedModel: null,
   refreshing: false,
@@ -80,13 +81,6 @@ function usedSeverity(pct) {
   return 'green';
 }
 
-function remainingSeverity(pct) {
-  if (pct == null) return 'gray';
-  if (pct <= 10) return 'red';
-  if (pct <= 40) return 'yellow';
-  return 'green';
-}
-
 function bar(pct, severity) {
   const w = Math.max(0, Math.min(100, pct == null ? 0 : pct));
   return `<div class="bar"><div class="fill ${severity}" style="width:${w}%"></div></div>`;
@@ -104,6 +98,146 @@ function shortModel(id) {
   if (!id) return '—';
   const s = String(id);
   return s.length > 46 ? s.slice(0, 43) + '…' : s;
+}
+
+// ---------- timeframe ----------
+
+const TIMEFRAMES = [
+  { days: 1, label: '1d' },
+  { days: 3, label: '3d' },
+  { days: 5, label: '5d' },
+  { days: 7, label: '1w' },
+  { days: 14, label: '2w' },
+  { days: 28, label: '4w' },
+];
+
+function tfLabel(days) {
+  return (TIMEFRAMES.find((t) => t.days === days) || { label: `${days}d` }).label;
+}
+
+// Inclusive local-date cutoff (YYYY-MM-DD) for the selected timeframe.
+function timeframeCutoffDate(days) {
+  const d = new Date(Date.now() - (days - 1) * 86400000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function periodTotals(daysArr) {
+  return daysArr.reduce(
+    (a, d) => {
+      a.totalTokens += d.totalTokens || 0;
+      a.cost += d.cost || 0;
+      a.inputTokens += d.inputTokens || 0;
+      a.outputTokens += d.outputTokens || 0;
+      a.cacheReadTokens += d.cacheReadTokens || 0;
+      a.cacheCreationTokens += d.cacheCreationTokens || 0;
+      return a;
+    },
+    { totalTokens: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }
+  );
+}
+
+// Models-used rows scoped to the timeframe, from per-day per-model breakdowns
+// (Claude / Antigravity history payloads).
+function modelsFromDailyModels(dailyModels, cutoff) {
+  const byModel = {};
+  for (const [date, models] of Object.entries(dailyModels || {})) {
+    if (date < cutoff) continue;
+    for (const [name, m] of Object.entries(models)) {
+      const e = byModel[name] || (byModel[name] = { model: name, totalTokens: 0, cost: 0, daysUsed: 0 });
+      e.totalTokens += m.tokens || 0;
+      e.cost += m.cost || 0;
+      e.daysUsed += 1;
+    }
+  }
+  const rows = Object.values(byModel)
+    .filter((m) => m.totalTokens > 0)
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+  const total = rows.reduce((s, m) => s + m.totalTokens, 0);
+  for (const m of rows) {
+    m.sharePct = total ? Math.round((m.totalTokens / total) * 1000) / 10 : null;
+    m.cost = Math.round(m.cost * 100) / 100;
+  }
+  return rows;
+}
+
+// Models-used rows scoped to the timeframe, from per-model daily token maps
+// (local-model / unpriced usage).
+function modelsFromLocalDaily(models, cutoff) {
+  const rows = (models || [])
+    .map((m) => {
+      let totalTokens = 0;
+      let daysUsed = 0;
+      for (const [date, tokens] of Object.entries(m.daily || {})) {
+        if (date >= cutoff) {
+          totalTokens += tokens;
+          daysUsed += 1;
+        }
+      }
+      return { model: m.model, totalTokens, daysUsed, sharePct: null };
+    })
+    .filter((m) => m.totalTokens > 0)
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+  const total = rows.reduce((s, m) => s + m.totalTokens, 0);
+  for (const m of rows) m.sharePct = total ? Math.round((m.totalTokens / total) * 1000) / 10 : null;
+  return rows;
+}
+
+function sharesOf(counts) {
+  const total = Object.values(counts || {}).reduce((a, b) => a + b, 0);
+  if (!total) return null;
+  return Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, Math.round((v / total) * 100)]));
+}
+
+// Client-side mirror of the server's per-model aggregation, scoped to a
+// (already filtered) list of sessions — lets the timeframe selector recompute
+// everything instantly without another API round-trip.
+function computeModelStats(sessions) {
+  const e = {
+    sessions: 0,
+    servingSec: 0,
+    requestsServed: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    rates: [],
+    ttftP50: null,
+    ttftP95: null,
+    mem: {},
+    thermal: {},
+    firstSeen: null,
+    lastSeen: null,
+    inProgress: false,
+  };
+  for (const s of sessions) {
+    e.sessions += 1;
+    e.servingSec += s.durationSec || 0;
+    e.requestsServed += s.requests?.served ?? 0;
+    e.promptTokens += s.tokens?.prompt ?? 0;
+    e.completionTokens += s.tokens?.completion ?? 0;
+    if (s.activeTokPerSec != null) e.rates.push(s.activeTokPerSec);
+    if (e.ttftP50 == null && s.ttft?.p50End != null) {
+      e.ttftP50 = s.ttft.p50End;
+      e.ttftP95 = s.ttft.p95End;
+    }
+    for (const [k, v] of Object.entries(s.memoryPressure || {})) e.mem[k] = (e.mem[k] || 0) + v;
+    for (const [k, v] of Object.entries(s.thermal || {})) e.thermal[k] = (e.thermal[k] || 0) + v;
+    if (!e.firstSeen || s.startedAt < e.firstSeen) e.firstSeen = s.startedAt;
+    const end = s.endedAt || s.startedAt;
+    if (!e.lastSeen || end > e.lastSeen) e.lastSeen = end;
+    if (s.inProgress) e.inProgress = true;
+  }
+  e.rateStats = e.rates.length
+    ? {
+        min: Math.min(...e.rates),
+        avg: Math.round((e.rates.reduce((a, b) => a + b, 0) / e.rates.length) * 10) / 10,
+        max: Math.max(...e.rates),
+        sessions: e.rates.length,
+      }
+    : null;
+  e.effectiveTokPerSec = e.servingSec > 1 && e.completionTokens ? Math.round((e.completionTokens / e.servingSec) * 10) / 10 : null;
+  e.memShare = sharesOf(e.mem);
+  e.thermalShare = sharesOf(e.thermal);
+  delete e.rates;
+  return e;
 }
 
 // ---------- sparkline ----------
@@ -126,13 +260,14 @@ function sparkline(days, valueFn, titleFn) {
 
 // ---------- models-used card (per-provider model breakdown) ----------
 
-function modelsCard(title, models, opts = {}) {
-  if (!models || !models.length) return '';
-  const showCost = opts.showCost && models.some((m) => m.cost > 0);
+function modelsCard(title, rows, opts = {}) {
+  if (!rows) return '';
+  if (!rows.length) {
+    return `<div class="card"><h3>${esc(title)}</h3><div class="note">No model usage recorded in the selected timeframe.</div></div>`;
+  }
+  const showCost = opts.showCost && rows.some((m) => m.cost > 0);
   const MAX = 10;
-  const rows = models
-    .slice(0, MAX)
-    .map((m) => {
+  const list = rows.slice(0, MAX).map((m) => {
       const share = m.sharePct != null ? m.sharePct : null;
       const nums = [
         share != null ? `${share}%` : null,
@@ -152,9 +287,9 @@ function modelsCard(title, models, opts = {}) {
       </div>`;
     })
     .join('');
-  const rest = models.length > MAX ? `<div class="note">+ ${models.length - MAX} smaller model${models.length - MAX === 1 ? '' : 's'}</div>` : '';
+  const rest = rows.length > MAX ? `<div class="note">+ ${rows.length - MAX} smaller model${rows.length - MAX === 1 ? '' : 's'}</div>` : '';
   const sub = opts.subtitle ? ` <span class="sub">${esc(opts.subtitle)}</span>` : '';
-  return `<div class="card"><h3>${esc(title)}${sub}</h3>${rows}${rest}</div>`;
+  return `<div class="card"><h3>${esc(title)}${sub}</h3>${list}${rest}</div>`;
 }
 
 // ---------- usage history card (shared by Claude & Antigravity) ----------
@@ -167,24 +302,30 @@ function usageCard(title, hist, emptyMsg) {
   if (!d || !d.days || d.days.length === 0) {
     return `<div class="card"><h3>${esc(title)}</h3><div class="note">${esc(emptyMsg)}</div></div>`;
   }
-  const today = d.today;
-  const wk = d.weekTotals;
-  const t = d.totals;
+  const tf = state.timeframeDays;
+  const cutoff = timeframeCutoffDate(tf);
+  const periodDays = d.days.filter((x) => x.date >= cutoff);
+  const today = d.days[d.days.length - 1];
+  if (!periodDays.length) {
+    return `<div class="card"><h3>${esc(title)} <span class="sub">last ${tfLabel(tf)}</span></h3><div class="note">No usage recorded in the selected timeframe.</div></div>`;
+  }
+  const pt = periodTotals(periodDays);
+  const avgPerDay = Math.round(pt.totalTokens / periodDays.length);
   return `
   <div class="card">
-    <h3>${esc(title)} <span class="sub">${d.days.length} days of local logs</span></h3>
+    <h3>${esc(title)} <span class="sub">last ${tfLabel(tf)} · ${d.days.length} days of logs</span></h3>
     <div class="kv-grid">
       <div class="kv"><div class="k">Today tokens</div><div class="v">${fmtCompact(today?.totalTokens)} <small>in ${fmtCompact(today?.inputTokens)} · out ${fmtCompact(today?.outputTokens)}</small></div></div>
       <div class="kv"><div class="k">Today cost</div><div class="v">${fmtCost(today?.cost)}</div></div>
-      <div class="kv"><div class="k">Last 7 days</div><div class="v">${fmtCompact(wk.totalTokens)} <small>${fmtCost(wk.cost)}</small></div></div>
-      <div class="kv"><div class="k">${d.days.length}-day total</div><div class="v">${fmtCompact(t.totalTokens)} <small>${fmtCost(t.cost)}</small></div></div>
+      <div class="kv"><div class="k">${tfLabel(tf)} total</div><div class="v">${fmtCompact(pt.totalTokens)} <small>avg ${fmtCompact(avgPerDay)}/day</small></div></div>
+      <div class="kv"><div class="k">${tfLabel(tf)} cost</div><div class="v">${fmtCost(pt.cost)}</div></div>
     </div>
     ${sparkline(
-      d.days,
+      periodDays,
       (x) => x.totalTokens,
       (x) => `${x.date}: ${fmtInt(x.totalTokens)} tokens (${fmtInt(x.inputTokens)} in / ${fmtInt(x.outputTokens)} out, cache read ${fmtCompact(x.cacheReadTokens)}) — ${fmtCost(x.cost)}`
     )}
-    <div class="note">Cache-read tokens: ${fmtCompact(t.cacheReadTokens)} · cache creation: ${fmtCompact(t.cacheCreationTokens)}</div>
+    <div class="note">Cache-read tokens (${tfLabel(tf)}): ${fmtCompact(pt.cacheReadTokens)} · cache creation: ${fmtCompact(pt.cacheCreationTokens)}</div>
   </div>`;
 }
 
@@ -244,9 +385,12 @@ function renderClaude(sec, snap) {
 
   body += `<div class="card"><h3>Account limits</h3>${limitsInner}</div>`;
   body += usageCard('Usage — local session logs', c.history, 'No Claude Code session logs found.');
-  body += modelsCard('Models used', c.history.ok ? c.history.data.models : null, {
+  const claudeModelRows = c.history.ok ? modelsFromDailyModels(c.history.data.dailyModels, timeframeCutoffDate(state.timeframeDays)) : null;
+  body += modelsCard('Models used', claudeModelRows, {
     showCost: true,
-    subtitle: c.history.ok && c.history.data.totals ? `${fmtCompact(c.history.data.totals.totalTokens)} tokens total` : '',
+    subtitle: claudeModelRows?.length
+      ? `${fmtCompact(claudeModelRows.reduce((s, m) => s + m.totalTokens, 0))} tokens in ${tfLabel(state.timeframeDays)}`
+      : '',
   });
 
   sec.innerHTML = `
@@ -263,23 +407,32 @@ function agyBucketRow(b) {
     return `
     <div class="limit-row">
       <div class="top">
-        <span class="name">${esc(b.name || b.id)}</span>
+        <span class="name">${esc(displayBucketName(b))}</span>
         <span class="nums">not applicable</span>
       </div>
-      ${bar(100, 'gray')}
+      ${bar(0, 'gray')}
       ${b.note ? `<div class="note" title="${esc(b.note)}">${esc(b.note.slice(0, 90))}${b.note.length > 90 ? '…' : ''}</div>` : ''}
     </div>`;
   }
-  const sev = remainingSeverity(b.remainingPct);
-  const pct = b.remainingPct == null ? '—' : `${b.remainingPct}%`;
+  // Display as quota USED % (same semantics as the Claude panel).
+  const used = b.remainingPct != null ? Math.round((100 - b.remainingPct) * 10) / 10 : null;
+  const sev = usedSeverity(used);
+  const pct = used == null ? '—' : `${used}%`;
   return `
     <div class="limit-row" title="${esc(b.note || '')}">
       <div class="top">
-        <span class="name">${esc(b.name || b.id)}</span>
-        <span class="nums">${pct} left${b.resetsAt ? ` · <span class="countdown" data-ts="${esc(b.resetsAt)}">${esc(countdownText(b.resetsAt))}</span>` : ''}</span>
+        <span class="name">${esc(displayBucketName(b))}</span>
+        <span class="nums">${pct} used${b.resetsAt ? ` · <span class="countdown" data-ts="${esc(b.resetsAt)}">${esc(countdownText(b.resetsAt))}</span>` : ''}</span>
       </div>
-      ${bar(b.remainingPct, sev)}
+      ${bar(used, sev)}
     </div>`;
+}
+
+// agy names buckets "… Limit Remaining"; we display used %, so rename to avoid
+// reading as "Weekly Limit Remaining: 10.7% used".
+function displayBucketName(b) {
+  const name = b.name || b.id || '';
+  return name.replace(/\s*Limit Remaining$/i, ' limit');
 }
 
 function renderAntigravity(sec, snap) {
@@ -300,10 +453,14 @@ function renderAntigravity(sec, snap) {
       quotaInner += `</div>`;
     }
     quotaInner += `<div class="note">Updated ${esc(timeAgo(quota.data.fetchedAt))} · source: agy CLI</div>`;
-    const enabled = groups.flatMap((g) => g.buckets).filter((b) => !b.disabled && b.remainingPct != null);
-    if (enabled.length) {
-      const min = Math.min(...enabled.map((b) => b.remainingPct));
-      headerMeta = pill(remainingSeverity(min), `lowest quota ${min}% left`);
+    // header badge: highest quota usage across enabled buckets (used % semantics)
+    const usedVals = groups
+      .flatMap((g) => g.buckets)
+      .filter((b) => !b.disabled && b.remainingPct != null)
+      .map((b) => Math.round((100 - b.remainingPct) * 10) / 10);
+    if (usedVals.length) {
+      const max = Math.max(...usedVals);
+      headerMeta = pill(usedSeverity(max), `highest usage ${max}%`);
     }
   } else {
     quotaInner = errBox(esc(quota.error));
@@ -312,9 +469,12 @@ function renderAntigravity(sec, snap) {
 
   body += `<div class="card"><h3>Account quota</h3>${quotaInner}</div>`;
   body += usageCard('Usage — local session logs', a.history, 'No Antigravity session logs found.');
-  body += modelsCard('Models used', a.history.ok ? a.history.data.models : null, {
+  const agyModelRows = a.history.ok ? modelsFromDailyModels(a.history.data.dailyModels, timeframeCutoffDate(state.timeframeDays)) : null;
+  body += modelsCard('Models used', agyModelRows, {
     showCost: true,
-    subtitle: a.history.ok && a.history.data.totals ? `${fmtCompact(a.history.data.totals.totalTokens)} tokens total` : '',
+    subtitle: agyModelRows?.length
+      ? `${fmtCompact(agyModelRows.reduce((s, m) => s + m.totalTokens, 0))} tokens in ${tfLabel(state.timeframeDays)}`
+      : '',
   });
 
   sec.innerHTML = `
@@ -380,8 +540,9 @@ function renderSplash(sec, snap) {
   // Models used across local engines (from agent session logs) — independent of server state.
   const lm = snap.localModels;
   if (lm?.ok && lm.data?.models?.length) {
-    body += modelsCard('Models used — from agent logs', lm.data.models, {
-      subtitle: `${fmtCompact(lm.data.totalTokens)} tokens total`,
+    const rows = modelsFromLocalDaily(lm.data.models, timeframeCutoffDate(state.timeframeDays));
+    body += modelsCard('Models used — from agent logs', rows, {
+      subtitle: rows.length ? `${fmtCompact(rows.reduce((s, m) => s + m.totalTokens, 0))} tokens in ${tfLabel(state.timeframeDays)}` : '',
     });
   }
 
@@ -443,6 +604,25 @@ function renderPerformance() {
     state.selectedModel = (servingModel && models.find((m) => m.id === servingModel)?.id) || models[0]?.id || null;
   }
 
+  // Timeframe scoping: sessions overlapping the window (including the live
+  // in-progress session, which the server reports separately from finalized ones),
+  // aggregated client-side.
+  const tf = state.timeframeDays;
+  const cutoffISO = new Date(Date.now() - tf * 86400000).toISOString();
+  const inWindow = (s) => (s.endedAt || s.startedAt) >= cutoffISO;
+  const periodSessions = [
+    ...(p.current && inWindow(p.current) ? [p.current] : []),
+    ...(p.sessions || []).filter(inWindow),
+  ];
+  const sessionsByModel = {};
+  for (const s of periodSessions) {
+    (sessionsByModel[s.model] ||= []).push(s);
+  }
+  const statsByModel = {};
+  for (const [model, list] of Object.entries(sessionsByModel)) {
+    statsByModel[model] = computeModelStats(list);
+  }
+
   // --- current server card ---
   let currentHtml = '';
   if (p.splash.ok) {
@@ -494,10 +674,10 @@ function renderPerformance() {
   let detailHtml = '';
   const sel = models.find((m) => m.id === state.selectedModel);
   if (sel) {
-    // performance metrics
+    // performance metrics (scoped to the selected timeframe)
     let perfInner;
-    if (sel.perf) {
-      const e = sel.perf;
+    const e = statsByModel[state.selectedModel] || null;
+    if (e) {
       perfInner = `
       <div class="kv-grid">
         <div class="kv"><div class="k">Sessions tracked</div><div class="v">${fmtInt(e.sessions)}${e.inProgress ? ' ' + pill('green', 'live') : ''}</div></div>
@@ -519,25 +699,31 @@ function renderPerformance() {
       </div>
       <div class="note">Inference speed = completion tokens ÷ time actually spent decoding (excludes idle), min / avg / max across the model's timed serving sessions. Effective includes idle gaps. TTFT percentiles as reported by Splash (cumulative for the latest session).</div>`;
     } else {
-      perfInner = `<div class="note">No performance samples yet — metrics appear here while Splash serves this model (the sampler records a session every few seconds).</div>`;
+      perfInner = `<div class="note">No serving sessions for this model in the selected timeframe (${tfLabel(tf)}). Widen the timeframe, or check the sessions table — older sessions may exist.</div>`;
     }
 
-    // log-derived usage
+    // log-derived usage (scoped to the selected timeframe)
     let usageInner;
     if (sel.usage) {
-      const u = sel.usage;
-      const days = Object.entries(u.daily || {})
-        .map(([date, tokens]) => ({ date, totalTokens: tokens }))
-        .sort((a, b) => (a.date < b.date ? -1 : 1));
-      usageInner = `
-      <div class="kv-grid">
-        <div class="kv"><div class="k">Total tokens</div><div class="v">${fmtCompact(u.totalTokens)}</div></div>
-        <div class="kv"><div class="k">Days used</div><div class="v">${fmtInt(u.daysUsed)}</div></div>
-        <div class="kv"><div class="k">First used</div><div class="v" style="font-size:13px">${esc(u.firstUsed)}</div></div>
-        <div class="kv"><div class="k">Last used</div><div class="v" style="font-size:13px">${esc(u.lastUsed)}</div></div>
-      </div>
-      ${days.length ? sparkline(days, (x) => x.totalTokens, (x) => `${x.date}: ${fmtInt(x.totalTokens)} tokens`) : ''}
-      <div class="note">From agent session logs (ccusage) — includes usage from before this monitor was installed.</div>`;
+      const cutoffDate = timeframeCutoffDate(tf);
+      const entries = Object.entries(sel.usage.daily || {})
+        .filter(([date]) => date >= cutoffDate)
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1));
+      if (entries.length) {
+        const days = entries.map(([date, tokens]) => ({ date, totalTokens: tokens }));
+        const periodTokens = entries.reduce((s, [, t]) => s + t, 0);
+        usageInner = `
+        <div class="kv-grid">
+          <div class="kv"><div class="k">${tfLabel(tf)} tokens</div><div class="v">${fmtCompact(periodTokens)}</div></div>
+          <div class="kv"><div class="k">Days used</div><div class="v">${fmtInt(entries.length)}</div></div>
+          <div class="kv"><div class="k">First used</div><div class="v" style="font-size:13px">${esc(entries[0][0])}</div></div>
+          <div class="kv"><div class="k">Last used</div><div class="v" style="font-size:13px">${esc(entries[entries.length - 1][0])}</div></div>
+        </div>
+        ${sparkline(days, (x) => x.totalTokens, (x) => `${x.date}: ${fmtInt(x.totalTokens)} tokens`)}
+        <div class="note">From agent session logs (ccusage) — within the selected timeframe.</div>`;
+      } else {
+        usageInner = `<div class="note">No log-derived usage in the selected timeframe.</div>`;
+      }
     } else {
       usageInner = `<div class="note">No log-derived usage found for this model id.</div>`;
     }
@@ -555,9 +741,9 @@ function renderPerformance() {
     detailHtml = `<div class="card"><h3>Models</h3><div class="note">No local models tracked yet. Models appear here once Splash serves them${p.usage?.ok ? '' : ' or once agent logs are parsed'}.</div></div>`;
   }
 
-  // --- recent sessions table ---
+  // --- recent sessions table (scoped to the selected timeframe) ---
   let sessionsHtml;
-  const sessions = p.sessions || [];
+  const sessions = periodSessions;
   if (sessions.length) {
     const rows = sessions
       .slice(0, 25)
@@ -575,19 +761,20 @@ function renderPerformance() {
       .join('');
     sessionsHtml = `
     <div class="card">
-      <h3>Recent serving sessions <span class="sub">newest first, up to 25</span></h3>
+      <h3>Recent serving sessions <span class="sub">newest first · last ${tfLabel(tf)} · up to 25</span></h3>
       <table class="sessions-table">
         <thead><tr><th>Started</th><th>Model</th><th>Duration</th><th>Requests</th><th>Tokens</th><th title="Inference speed (decode-active time) when available, else effective (wall time incl. idle)">tok/s</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
   } else {
-    sessionsHtml = `<div class="card"><h3>Recent serving sessions</h3><div class="note">No sessions recorded yet — they accumulate as Splash serves models.</div></div>`;
+    sessionsHtml = `<div class="card"><h3>Recent serving sessions</h3><div class="note">No sessions in the selected timeframe (${tfLabel(tf)}) — they accumulate as the inference server serves models.</div></div>`;
   }
 
   const usageErr = p.usage && !p.usage.ok ? `<div class="note" style="margin-top:8px">⚠ Log-derived model usage unavailable: ${esc(p.usage.error)}</div>` : '';
 
   el.innerHTML = `
+    ${timeframeBarHtml()}
     <div class="usage-grid">
       <div class="provider">
         ${currentHtml}
@@ -602,6 +789,7 @@ function renderPerformance() {
 
   const selEl = document.getElementById('model-select');
   if (selEl) selEl.addEventListener('change', (e) => { state.selectedModel = e.target.value; renderPerformance(); });
+  wireTimeframeSelects();
 }
 
 // ---------- Settings tab ----------
@@ -776,6 +964,30 @@ function renderSettings() {
 
 // ---------- tabs ----------
 
+function timeframeBarHtml() {
+  const opts = TIMEFRAMES.map((t) => `<option value="${t.days}"${state.timeframeDays === t.days ? ' selected' : ''}>${t.label}</option>`).join('');
+  return `<div class="tab-toolbar"><label for="tf-select">Timeframe</label><select id="tf-select" class="tf-select">${opts}</select><span class="note">history &amp; breakdowns — limits and quota are live</span></div>`;
+}
+
+function wireTimeframeSelects() {
+  for (const el of document.querySelectorAll('.tf-select')) {
+    el.addEventListener('change', (e) => {
+      state.timeframeDays = Number(e.target.value);
+      localStorage.setItem('aum.timeframeDays', String(state.timeframeDays));
+      renderAll();
+      if (state.performance) renderPerformance();
+    });
+  }
+}
+
+function renderUsageToolbar() {
+  const el = document.getElementById('usage-toolbar');
+  if (el) {
+    el.innerHTML = timeframeBarHtml();
+    wireTimeframeSelects();
+  }
+}
+
 function switchTab(name) {
   if (!['usage', 'performance', 'settings'].includes(name)) name = 'usage';
   state.activeTab = name;
@@ -807,6 +1019,7 @@ function initTabs() {
 function renderAll() {
   const snap = state.snapshot;
   if (!snap) return;
+  renderUsageToolbar();
   renderClaude(document.getElementById('claude-section'), snap);
   renderAntigravity(document.getElementById('antigravity-section'), snap);
   renderSplash(document.getElementById('splash-section'), snap);

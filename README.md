@@ -13,9 +13,13 @@ credentials are used in-process and never stored or transmitted by this app.
 
 | Tab | Contents |
 |---|---|
-| **Usage** | Per-provider panels: account limits/quota with live reset countdowns, usage history (tokens, estimated cost, 31-day sparkline), and a **models-used breakdown** — which specific models you've used and each one's share (%) of that provider's total tokens |
+| **Usage** | Per-provider panels: account limits/quota with live reset countdowns (both providers display quota **used %**), timeframe-scoped usage history (tokens, estimated cost, sparkline), and a **models-used breakdown** — which specific models you've used and each one's share (%) of that provider's tokens in the selected timeframe |
 | **Performance** | Local-model performance tracking: a background sampler records per-model *serving sessions* from the inference server's telemetry; pick any model you've used from a dropdown to see min/avg/max inference tok/s, TTFT percentiles, requests, tokens, memory/thermal state, and log-derived usage history |
 | **Settings** | Refresh & sampling intervals, history retention, inference-server URL (with connectivity test), live data-source health, and history management |
+
+Both the Usage and Performance tabs carry a **timeframe selector** (1d / 3d / 5d / 1w / 2w / 4w)
+that scopes usage history, model breakdowns, and serving sessions; limits, quota, and live server
+stats are always current-state. Your selection is remembered between visits.
 
 Tabs are deep-linkable: `#usage`, `#performance`, `#settings`. The last-used tab is remembered.
 

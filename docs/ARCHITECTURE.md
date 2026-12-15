@@ -108,9 +108,14 @@ is discarded or finalized rather than crashing the restore path.
 ### `public/` — dashboard
 
 Vanilla HTML/CSS/JS, no build step, no frontend dependencies. `app.js` keeps one `state` object,
-polls `/api/snapshot` on an interval, and re-renders the active tab. Tab state and refresh interval
-persist in `localStorage`; tabs are hash-deep-linkable. Countdowns tick client-side every second
-from ISO reset timestamps. All server-provided strings are HTML-escaped.
+polls `/api/snapshot` on an interval, and re-renders the active tab. Tab state, refresh interval,
+and the selected timeframe persist in `localStorage`; tabs are hash-deep-linkable. The timeframe
+selector (1d–4w) scopes usage history, models-used breakdowns, and serving sessions entirely
+client-side from the full payload — changing it never refetches; the server supplies per-day
+per-model breakdowns (`dailyModels`) to make period-scoped shares exact. Countdowns tick
+client-side every second from ISO reset timestamps. All server-provided strings are HTML-escaped.
+`scripts/test-timeframe-helpers.mjs` smoke-tests the pure timeframe helpers in a VM against live
+API payloads (expects `/tmp/aum-snapshot.json` + `/tmp/aum-perf.json`).
 
 ## Data model
 

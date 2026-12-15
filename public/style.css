@@ -85,6 +85,16 @@ main { padding: 20px 24px; }
   align-items: start;
 }
 
+.tab-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.tab-toolbar label { font-size: 13px; color: var(--muted); }
+.tab-toolbar .note { margin: 0; }
+
 .auto-label { color: var(--muted); font-size: 12.5px; }
 
 .model-picker { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
