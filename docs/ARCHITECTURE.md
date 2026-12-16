@@ -72,7 +72,16 @@ every ~20s, but each upstream source is touched at its own comfortable rate.
 | `antigravity.js` | `agy usage --json` (official CLI) | Quota nests at top-level `command.data.groups[].buckets[]`; `remaining_fraction` is 0–1; `disabled` buckets mean "not applicable". Binary resolution: `$AGY_PATH` → PATH → `~/.local/bin/agy`. History via `ccusage antigravity daily`. |
 | `splash.js` | `GET <base>/status` + `GET <base>/metrics` | Normalizes rich telemetry: request counters, prompt/completion token accounting (decode batch widths are keyed `b1`, `b2`, …), TTFT percentiles, KV cache, memory pressure, thermal state, and the engine identity (`splash_info{runtime="…"}` label from `/metrics`). |
 | `localmodels.js` | all-agent `ccusage daily --json` | Local models have no price table, so ccusage lists them in `totals.unpricedModels`; this aggregates their token volume per day across all agent logs and computes each model's share of local usage. |
+| `providers.js` | registry-driven | Extra harnesses (`ccusage <agent> daily`) + inference-server telemetry (Ollama `/api/version|tags|ps`, OpenAI-compatible `/v1/models`, llama.cpp `/props`). Also implements detection: harnesses are "available" when ccusage finds usage logs (ccusage exits 0 with an empty report otherwise); inference servers are found by probing candidate loopback URLs with distinguishing endpoints and attributing by port. |
 | `performance.js` | sampler store + the above | Merges live status, session history, and per-model aggregates into the Performance-tab payload. |
+
+### `lib/registry.js` — provider registry
+
+Declarative lists of supported harnesses (17, keyed to ccusage agent names) and inference tools
+(6, with candidate URLs + probe kind). `core: true` entries (Claude, Antigravity, Splash) are
+always enabled; the rest are opt-in via `settings.providers` (validated against the registry on
+PUT). Adding a harness = one registry line (ccusage must support the agent); adding an inference
+tool = one registry line with its default port(s).
 
 `lib/collectors/helpers.js` holds the shared `ccusageHistory()` runner, which normalizes ccusage's
 JSON (day rows use `date` in agent-specific mode but `period` in all-agent mode; costs live in
@@ -174,6 +183,12 @@ timing are excluded from rates), TTFT of the latest timed session, memory/therma
    while log-derived history keeps working.
 8. **Build-free frontend.** Three tabs and a handful of cards don't justify a bundler; the whole UI
    is one HTML file, one CSS file, one JS file with no dependencies.
+9. **Registry-driven providers.** Supported harnesses/inference tools live in one declarative
+   registry; detection, enable/disable validation, and panel rendering all derive from it, so adding
+   a provider is a data change, not code. Harness detection is log-based (ccusage returns an empty
+   report — not an error — for agents with no usage), and inference detection is port-probe-based
+   with endpoint discrimination (`/status` → Splash, `/api/version` → Ollama, `/props` → llama.cpp,
+   `/v1/models` → any OpenAI-compatible server), attributing results to known tools by port.
 
 ## Graceful degradation matrix
 

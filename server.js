@@ -12,6 +12,8 @@ import { collectAntigravity } from './lib/collectors/antigravity.js';
 import { collectSplash } from './lib/collectors/splash.js';
 import { collectLocalModelUsage } from './lib/collectors/localmodels.js';
 import { collectPerformance } from './lib/collectors/performance.js';
+import { collectHarnessHistory, detectHarnesses, detectInference, collectInferenceServer } from './lib/collectors/providers.js';
+import { CORE_HARNESSES, CORE_INFERENCE, inferenceById, harnessById, isValidProviderSelection, DEFAULT_PROVIDERS } from './lib/registry.js';
 import * as store from './lib/store.js';
 import { startSampler, stopSampler, setSamplerInterval, resetCurrent } from './lib/sampler.js';
 
@@ -75,18 +77,38 @@ async function readJsonBody(req, limitBytes = 16 * 1024) {
 
 async function buildSnapshot() {
   const settings = await store.loadSettings();
-  const [claude, antigravity, splash, localModels] = await Promise.all([
+  const providers = settings.providers || DEFAULT_PROVIDERS;
+
+  const [claude, antigravity, splash, localModels, harnesses, inferenceServers] = await Promise.all([
     collectClaude(),
     collectAntigravity(),
     collectSplash(settings.splashUrl),
     collectLocalModelUsage(),
+    // Extra (non-core) harnesses the user enabled.
+    Promise.all(
+      providers.harnesses
+        .filter((id) => !CORE_HARNESSES.includes(id))
+        .map(async (id) => [id, { name: harnessById(id)?.name || id, ...(await collectHarnessHistory(id)) }])
+    ).then((pairs) => Object.fromEntries(pairs)),
+    // Extra (non-core) inference servers the user enabled.
+    Promise.all(
+      providers.inference
+        .filter((id) => !CORE_INFERENCE.includes(id))
+        .map(async (id) => {
+          const entry = inferenceById(id);
+          return entry ? await collectInferenceServer(entry) : { ok: false, id, error: 'unknown provider' };
+        })
+    ),
   ]);
+
   return {
     generatedAt: new Date().toISOString(),
     claude,
     antigravity,
     splash,
     localModels,
+    harnesses,
+    inferenceServers,
   };
 }
 
@@ -111,6 +133,12 @@ const server = http.createServer(async (req, res) => {
       await store.clearSessions();
       resetCurrent();
       await sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === '/api/detect' && req.method === 'POST') {
+      const settings = await store.loadSettings();
+      const [harnesses, inference] = await Promise.all([detectHarnesses(), detectInference(settings.splashUrl)]);
+      await sendJson(res, 200, { ok: true, harnesses, inference });
       return;
     }
     if (url.pathname === '/api/settings') {
@@ -143,6 +171,14 @@ const server = http.createServer(async (req, res) => {
             }
             if (!['http:', 'https:'].includes(u.protocol)) throw new Error('splashUrl must be http(s)');
             patch.splashUrl = u.toString().replace(/\/$/, '');
+          }
+          if (body.providers != null) {
+            if (!isValidProviderSelection(body.providers)) throw new Error('providers must be { harnesses: [...], inference: [...] } with known ids');
+            // Core providers are always enabled; merge them in so they can't be dropped.
+            patch.providers = {
+              harnesses: [...new Set([...(body.providers.harnesses || []), ...CORE_HARNESSES])],
+              inference: [...new Set([...(body.providers.inference || []), ...CORE_INFERENCE])],
+            };
           }
           next = await store.saveSettings(patch);
         } catch (err) {

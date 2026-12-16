@@ -158,6 +158,24 @@ main { padding: 20px 24px; }
 }
 .source-row:first-of-type { border-top: none; }
 
+.extra-providers { display: contents; }
+
+.provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--card-border);
+  flex-wrap: wrap;
+}
+.provider-row:first-of-type { border-top: none; }
+.provider-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.provider-check input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+.provider-check input:disabled { cursor: default; opacity: 0.7; }
+
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+
 .provider { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 
 .provider-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

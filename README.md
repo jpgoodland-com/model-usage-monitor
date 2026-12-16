@@ -23,6 +23,24 @@ stats are always current-state. Your selection is remembered between visits.
 
 Tabs are deep-linkable: `#usage`, `#performance`, `#settings`. The last-used tab is remembered.
 
+## Providers: harnesses & inference tools
+
+Claude, Antigravity, and Splash are always on. The app also supports the most popular AI coding
+harnesses and local inference tools, discovered on demand:
+
+- **Harnesses** (usage from local session logs, parsed with ccusage): Codex CLI, Gemini CLI,
+  Hermes, OpenCode, Cline, Goose, Amp, Droid (Factory), Copilot CLI, Kimi Code, Qwen Code,
+  Grok Build, Pi, OpenClaw, DeepSeek Harness. Each renders as a Usage-tab panel with timeframe
+  history and a models-used breakdown.
+- **Inference tools** (live server probes): Ollama (installed + loaded models with VRAM),
+  LM Studio, vLLM, llama.cpp, Jan — detected by probing common loopback ports and identifying the
+  server via distinguishing endpoints (`/status`, `/api/version`, `/props`, `/v1/models`).
+
+**Settings → Providers → Detect now** scans for harness usage logs and probes inference ports, then
+lists everything found with an enable/disable checkbox per provider. Enabled providers appear on the
+Usage tab immediately; choices persist in `data/settings.json`. Detection is best-effort: a harness
+with no usage logs yet, or a server on a non-default port, simply won't show up as available.
+
 ## Quick start
 
 ```bash
@@ -78,9 +96,10 @@ The dashboard is a thin client over four local endpoints:
 
 | Endpoint | Method | Returns |
 |---|---|---|
-| `/api/snapshot` | GET | Usage-tab payload: `{ claude: {limits, history}, antigravity: {quota, history}, splash, localModels }` — each block `{ ok, data \| error, cachedAt }` |
+| `/api/snapshot` | GET | Usage-tab payload: `{ claude: {limits, history}, antigravity: {quota, history}, splash, localModels, harnesses: {id: block}, inferenceServers: [...] }` — each block `{ ok, data \| error, cachedAt }` |
 | `/api/performance` | GET | Performance-tab payload: `{ splash, current, sessions[], perfByModel, usage }` |
-| `/api/settings` | GET / PUT | Settings read/update (PUT validates; 400 + message on bad input; tests the new server URL) |
+| `/api/settings` | GET / PUT | Settings read/update (PUT validates; 400 + message on bad input; tests the new server URL; `providers` selection validated against the registry) |
+| `/api/detect` | POST | Provider detection sweep: harness usage-log scan + inference port probes |
 | `/api/performance/clear` | POST | Deletes recorded serving sessions |
 | `/health` | GET | Liveness probe |
 
@@ -133,8 +152,9 @@ server.js                  # node:http server, static files, JSON API
 scripts/autostart.sh       # enable/disable/status the login LaunchAgent
 lib/cache.js               # TTL cache with dedupe + stale-on-error
 lib/store.js               # settings + session persistence (data/)
+lib/registry.js            # supported harnesses & inference tools (detect/enable registry)
 lib/sampler.js             # background inference-server sampler → serving sessions
-lib/collectors/            # one collector per data source (claude, antigravity, splash, localmodels, performance)
+lib/collectors/            # one collector per data source (claude, antigravity, splash, localmodels, performance, providers)
 public/                    # dashboard (vanilla HTML/CSS/JS, no build step)
 docs/ARCHITECTURE.md       # design document
 ```

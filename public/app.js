@@ -5,6 +5,7 @@ const state = {
   snapshot: null,
   performance: null,
   settings: null,
+  detectResult: null,
   timer: null,
   intervalMs: Number(localStorage.getItem('aum.intervalMs') ?? 20000),
   timeframeDays: Number(localStorage.getItem('aum.timeframeDays') ?? 7),
@@ -892,6 +893,17 @@ function renderSettings() {
           </div>
           <span id="msg-url" class="inline-msg"></span>
         </div>
+
+        <div class="card">
+          <h3>Providers <span class="sub">harnesses &amp; inference tools</span></h3>
+          <div class="note">Claude, Antigravity and Splash are always on. Detection looks for other AI harnesses (via their local usage logs) and probes common inference-server ports; enable what you use and it appears on the Usage tab.</div>
+          <div class="settings-row">
+            <span class="lbl">Detection<small>Harness logs: Codex, Gemini, Hermes, OpenCode, Cline, Goose, Amp, Droid, Copilot, Kimi, Qwen, Grok, Pi, OpenClaw, DeepSeek Harness · Servers: Ollama, LM Studio, vLLM, llama.cpp, Jan</small></span>
+            <button type="button" id="detect-btn">Detect now</button>
+          </div>
+          <div id="detect-results"></div>
+          <span id="msg-detect" class="inline-msg"></span>
+        </div>
       </div>
 
       <div class="provider">
@@ -959,6 +971,121 @@ function renderSettings() {
       setMsg('msg-clear', `failed: ${err.message}`, 'err');
     }
   });
+  const detectBtn = document.getElementById('detect-btn');
+  if (detectBtn) detectBtn.addEventListener('click', runDetection);
+  renderDetectResults();
+}
+
+// ---------- provider detection ----------
+
+// Mirrors lib/registry.js core entries (always-on providers).
+const CORE_PROVIDER_IDS = { harness: ['claude', 'antigravity'], inference: ['splash'] };
+
+function isProviderEnabled(kind, id) {
+  const p = (state.settings && state.settings.providers) || { harnesses: [], inference: [] };
+  const list = kind === 'harness' ? p.harnesses || [] : p.inference || [];
+  return list.includes(id) || (CORE_PROVIDER_IDS[kind] || []).includes(id);
+}
+
+async function runDetection() {
+  const btn = document.getElementById('detect-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Detecting…';
+  }
+  setMsg('msg-detect', 'scanning harness logs & probing inference ports…');
+  try {
+    const res = await fetch('/api/detect', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    state.detectResult = data;
+    renderDetectResults();
+    const availH = data.harnesses.filter((h) => h.available && !h.core).length;
+    const availI = data.inference.registryView.filter((i) => i.available && !i.core).length;
+    setMsg(
+      'msg-detect',
+      `done — ${availH} additional harness${availH === 1 ? '' : 'es'} with usage, ${availI} additional inference server${availI === 1 ? '' : 's'} found`,
+      'ok'
+    );
+  } catch (err) {
+    setMsg('msg-detect', `detection failed: ${err.message}`, 'err');
+  } finally {
+    const b = document.getElementById('detect-btn');
+    if (b) {
+      b.disabled = false;
+      b.textContent = 'Detect now';
+    }
+  }
+}
+
+function providerRowHtml(kind, entry) {
+  const locked = !!entry.core;
+  const enabled = locked || isProviderEnabled(kind, entry.id);
+  let status = '';
+  if (kind === 'harness') {
+    status = entry.available
+      ? `${fmtCompact(entry.totalTokens)} tokens · last used ${esc(entry.lastUsed || '?')}`
+      : 'no usage logs found';
+  } else {
+    status = entry.available
+      ? `${esc(entry.url || '')}${entry.version ? ` · v${esc(entry.version)}` : ''}${entry.modelCount != null ? ` · ${entry.modelCount} models` : ''}`
+      : 'not found';
+  }
+  return `
+  <div class="provider-row">
+    <label class="provider-check">
+      <input type="checkbox" data-kind="${kind}" data-id="${esc(entry.id)}" ${enabled ? 'checked' : ''} ${locked ? 'disabled' : ''} />
+      <span>${esc(entry.name)}</span>
+    </label>
+    <span class="note">${status}</span>
+    ${locked ? pill('', 'always on') : ''}
+  </div>`;
+}
+
+function renderDetectResults() {
+  const el = document.getElementById('detect-results');
+  if (!el) return;
+  const data = state.detectResult;
+  if (!data) {
+    el.innerHTML = '<div class="note">Run detection to list what\'s available on this system.</div>';
+    return;
+  }
+  const harnessRows = data.harnesses.map((h) => providerRowHtml('harness', h)).join('');
+  const inferenceRows = data.inference.registryView.map((i) => providerRowHtml('inference', i)).join('');
+  const extras = (data.inference.extras || [])
+    .map(
+      (e) => `
+  <div class="provider-row">
+    <span style="font-size:13px">${esc(e.name)} <span class="note">${esc(e.url || '')}</span></span>
+    <span class="note">unlisted tool — not configurable yet</span>
+  </div>`
+    )
+    .join('');
+  el.innerHTML = `
+    <div class="note" style="margin:12px 0 4px">Harnesses — usage from local session logs</div>
+    ${harnessRows}
+    <div class="note" style="margin:12px 0 4px">Inference tools — probed loopback ports</div>
+    ${inferenceRows}
+    ${extras}`;
+  for (const cb of el.querySelectorAll('input[type=checkbox]')) {
+    cb.addEventListener('change', saveProviderSelection);
+  }
+}
+
+async function saveProviderSelection() {
+  const providers = { harnesses: [], inference: [] };
+  for (const cb of document.querySelectorAll('#detect-results input[type=checkbox]')) {
+    const list = cb.dataset.kind === 'harness' ? providers.harnesses : providers.inference;
+    if (cb.checked && !list.includes(cb.dataset.id)) list.push(cb.dataset.id);
+  }
+  try {
+    const data = await putSettings({ providers });
+    state.settings = data.settings;
+    setMsg('msg-detect', 'saved ✓ — Usage tab updated', 'ok');
+    refresh();
+  } catch (err) {
+    setMsg('msg-detect', `failed: ${err.message}`, 'err');
+  }
 }
 
 // ---------- tabs ----------
@@ -1022,8 +1149,110 @@ function renderAll() {
   renderClaude(document.getElementById('claude-section'), snap);
   renderAntigravity(document.getElementById('antigravity-section'), snap);
   renderSplash(document.getElementById('splash-section'), snap);
+  renderExtraProviders(snap);
   updateGlobalStatus(snap);
   if (state.activeTab === 'settings' && state.settings) renderSettings();
+}
+
+// ---------- extra providers (detected harnesses & inference servers) ----------
+
+function fmtResident(expiresAt) {
+  if (!expiresAt) return '';
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (Number.isNaN(ms) || ms <= 0) return '';
+  const min = Math.floor(ms / 60000);
+  const label = min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`;
+  return ` · unloads in ${label}`;
+}
+
+function chipList(items, titleFn, max = 16) {
+  if (!items.length) return '';
+  const chips = items
+    .slice(0, max)
+    .map((m) => `<span class="badge" title="${esc(titleFn(m))}">${esc(shortModel(typeof m === 'string' ? m : m.name))}</span>`)
+    .join('');
+  return `<div class="chip-list">${chips}${items.length > max ? `<span class="note">+${items.length - max} more</span>` : ''}</div>`;
+}
+
+function inferenceServerSection(srv) {
+  const name = srv.name || srv.id || 'Inference server';
+  if (!srv.ok) {
+    return `
+    <section class="provider">
+      <div class="provider-header"><h2>${esc(name)} ${pill('red', 'offline')} ${pill('', 'inference')}</h2></div>
+      <div class="card"><h3>Server</h3>${errBox(esc(srv.error))}</div>
+    </section>`;
+  }
+  const d = srv.data || {};
+  let inner = '';
+  if (d.kind === 'ollama') {
+    const installed = d.models || [];
+    const loaded = d.loaded || [];
+    inner = `
+      <div class="kv-grid">
+        <div class="kv"><div class="k">URL</div><div class="v" style="font-size:13px">${esc(d.url || srv.id)}</div></div>
+        <div class="kv"><div class="k">Version</div><div class="v">${esc(d.version || '—')}</div></div>
+        <div class="kv"><div class="k">Models installed</div><div class="v">${fmtInt(installed.length)}</div></div>
+        <div class="kv"><div class="k">Models loaded</div><div class="v">${fmtInt(loaded.length)}</div></div>
+      </div>
+      ${loaded.length ? `<div class="note" style="margin-top:10px">Loaded now</div><ul class="model-list">${loaded
+        .map(
+          (m) =>
+            `<li><span class="m">${esc(m.name)}</span><span class="n">${m.vramMB != null ? fmtInt(m.vramMB) + ' MB VRAM' : fmtInt(m.sizeMB) + ' MB'}${esc(fmtResident(m.expiresAt))}</span></li>`
+        )
+        .join('')}</ul>` : ''}
+      ${installed.length ? `<div class="note" style="margin-top:10px">Installed models</div>${chipList(installed, (m) => `${m.name}${m.quantization ? ' · ' + m.quantization : ''}${m.parameterSize ? ' · ' + m.parameterSize : ''}${m.sizeMB != null ? ' · ' + fmtInt(m.sizeMB) + ' MB' : ''}`)}` : ''}`;
+  } else {
+    const models = d.models || [];
+    inner = `
+      <div class="kv-grid">
+        <div class="kv"><div class="k">URL</div><div class="v" style="font-size:13px">${esc(d.url || '')}</div></div>
+        <div class="kv"><div class="k">Engine</div><div class="v" style="font-size:13px">${esc(d.kind === 'llamacpp' ? 'llama.cpp' : 'OpenAI-compatible')}${d.modelPath ? ` · ${esc(shortModel(d.modelPath))}` : ''}</div></div>
+        <div class="kv"><div class="k">Models served</div><div class="v">${fmtInt(models.length)}</div></div>
+      </div>
+      ${models.length ? `<div class="note" style="margin-top:10px">Served models</div>${chipList(models, (m) => m)}` : ''}`;
+  }
+  return `
+  <section class="provider">
+    <div class="provider-header"><h2>${esc(name)} ${pill('green', 'online')} ${pill('', 'inference')}</h2></div>
+    <div class="card"><h3>Server</h3>${inner}<div class="note">Updated ${esc(timeAgo(srv.cachedAt))}</div></div>
+  </section>`;
+}
+
+function renderExtraProviders(snap) {
+  const el = document.getElementById('extra-providers');
+  if (!el) return;
+  let html = '';
+
+  for (const [id, block] of Object.entries(snap.harnesses || {})) {
+    const name = block.name || id;
+    if (!block.ok) {
+      html += `
+      <section class="provider">
+        <div class="provider-header"><h2>${esc(name)} ${pill('yellow', 'unavailable')} ${pill('', 'harness')}</h2></div>
+        <div class="card"><h3>Usage</h3>${errBox(esc(block.error))}</div>
+      </section>`;
+      continue;
+    }
+    const rows = modelsFromDailyModels(block.data.dailyModels, timeframeCutoffDate(state.timeframeDays));
+    html += `
+    <section class="provider">
+      <div class="provider-header">
+        <h2>${esc(name)} ${pill('green', 'usage found')} ${pill('', 'harness')}</h2>
+      </div>
+      ${usageCard('Usage — local session logs', block, `No ${name} session logs found.`)}
+      ${modelsCard('Models used', rows, {
+        showCost: true,
+        subtitle: rows.length ? `${fmtCompact(rows.reduce((s, m) => s + m.totalTokens, 0))} tokens in ${tfLabel(state.timeframeDays)}` : '',
+      })}
+    </section>`;
+  }
+
+  for (const srv of snap.inferenceServers || []) {
+    html += inferenceServerSection(srv);
+  }
+
+  el.innerHTML = html;
 }
 
 function updateGlobalStatus(snap) {
