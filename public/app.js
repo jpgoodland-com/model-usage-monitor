@@ -789,7 +789,6 @@ function renderPerformance() {
 
   const selEl = document.getElementById('model-select');
   if (selEl) selEl.addEventListener('change', (e) => { state.selectedModel = e.target.value; renderPerformance(); });
-  wireTimeframeSelects();
 }
 
 // ---------- Settings tab ----------
@@ -969,22 +968,22 @@ function timeframeBarHtml() {
   return `<div class="tab-toolbar"><label for="tf-select">Timeframe</label><select id="tf-select" class="tf-select">${opts}</select><span class="note">history &amp; breakdowns — limits and quota are live</span></div>`;
 }
 
-function wireTimeframeSelects() {
-  for (const el of document.querySelectorAll('.tf-select')) {
-    el.addEventListener('change', (e) => {
-      state.timeframeDays = Number(e.target.value);
-      localStorage.setItem('aum.timeframeDays', String(state.timeframeDays));
-      renderAll();
-      if (state.performance) renderPerformance();
-    });
+// Delegated listener: the timeframe selects are rebuilt on every render, so
+// per-element wiring would accumulate duplicate listeners on the Performance
+// panel's select (which renderAll does not rebuild).
+document.addEventListener('change', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('tf-select')) {
+    state.timeframeDays = Number(e.target.value);
+    localStorage.setItem('aum.timeframeDays', String(state.timeframeDays));
+    renderAll();
+    if (state.performance) renderPerformance();
   }
-}
+});
 
 function renderUsageToolbar() {
   const el = document.getElementById('usage-toolbar');
   if (el) {
     el.innerHTML = timeframeBarHtml();
-    wireTimeframeSelects();
   }
 }
 
@@ -1082,3 +1081,4 @@ updateAutoLabel();
 initTabs();
 refresh();
 loadSettings();
+scheduleRefresh(); // arm the auto-refresh timer (boot must not rely on Settings being visited)

@@ -7,12 +7,13 @@ const appSrc = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 
 const elementStub = () => ({
   addEventListener: () => {},
-  classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+  classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false },
   setAttribute: () => {},
   getAttribute: () => null,
   innerHTML: '',
   textContent: '',
 });
+const intervals = []; // capture setInterval registrations (regression: boot must arm auto-refresh)
 const sandbox = {
   console,
   localStorage: { getItem: () => null, setItem: () => {} },
@@ -25,7 +26,10 @@ const sandbox = {
   location: { hash: '' },
   history: { replaceState: () => {} },
   fetch: () => Promise.reject(new Error('no network in test')),
-  setInterval: () => 0,
+  setInterval: (fn, ms) => {
+    intervals.push({ fn, ms });
+    return intervals.length;
+  },
   clearInterval: () => {},
   setTimeout: () => 0,
   confirm: () => false,
@@ -117,6 +121,11 @@ if (periodSessions.length) {
 const bucket = perf && { remainingPct: 0 }; // Gemini weekly at 0% remaining
 const used = Math.round((100 - bucket.remainingPct) * 10) / 10;
 check('0% remaining -> 100% used', used === 100);
+
+// --- auto-refresh regression: boot must arm the polling timer ---
+const { state: appState } = vm.runInContext('({ state })', sandbox);
+check('boot arms a 20s interval', intervals.some((i) => i.ms === 20000), `intervals: ${intervals.map((i) => i.ms).join(',')}`);
+check('state.timer registered', appState && appState.timer !== null && appState.timer !== undefined, `timer=${appState?.timer}`);
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECKS FAILED`);
 process.exit(failures === 0 ? 0 : 1);
