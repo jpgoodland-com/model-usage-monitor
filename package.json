@@ -1,6 +1,6 @@
 {
   "name": "model-usage-monitor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Live local dashboard for model usage: Claude, Antigravity and local Splash models, usage + account limits",
   "type": "module",
   "main": "server.js",

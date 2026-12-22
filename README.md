@@ -3,7 +3,7 @@
 A local-first web dashboard that monitors your AI **model usage** and **account limits** across:
 
 - **Claude** (Claude Code) — subscription limit utilization (5-hour session + weekly) and token/cost history from local session logs
-- **Antigravity** — per-model-group quota remaining and token/cost history from local session logs
+- **Antigravity** — per-model-group quota utilization (used %) and token/cost history from local session logs
 - **Local models** (e.g. served by Splash) — live inference telemetry and per-model performance history
 
 Everything runs on your machine. The server binds to `127.0.0.1` only, there is no telemetry, and
@@ -92,7 +92,7 @@ Deleting `data/` resets the app; usage logs are untouched.
 
 ## HTTP API
 
-The dashboard is a thin client over four local endpoints:
+The dashboard is a thin client over six local endpoints:
 
 | Endpoint | Method | Returns |
 |---|---|---|
@@ -157,7 +157,12 @@ lib/sampler.js             # background inference-server sampler → serving ses
 lib/collectors/            # one collector per data source (claude, antigravity, splash, localmodels, performance, providers)
 public/                    # dashboard (vanilla HTML/CSS/JS, no build step)
 docs/ARCHITECTURE.md       # design document
+CHANGELOG.md               # release history (Keep a Changelog)
 ```
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for the release history.
 
 ## License
 

@@ -39,15 +39,17 @@ The system has three moving parts:
 
 ### `server.js`
 
-A plain `node:http` server (no framework — the API surface is five routes). Responsibilities:
+A plain `node:http` server (no framework — the API surface is six routes). Responsibilities:
 
 - Serve static files from `public/` (path-traversal guarded).
-- `GET /api/snapshot` — fans out to the Claude, Antigravity, Splash, and local-model collectors in
-  parallel (`Promise.all`), each independently guarded so one failure never sinks the payload.
+- `GET /api/snapshot` — fans out to the Claude, Antigravity, Splash, and local-model collectors plus
+  any enabled extra providers (harness history, inference-server telemetry) in parallel
+  (`Promise.all`), each independently guarded so one failure never sinks the payload.
 - `GET /api/performance` — merges live server status, recorded sessions, per-model aggregates, and
   log-derived local-model usage.
 - `GET/PUT /api/settings` — validated settings CRUD; a PUT that changes the server URL also runs a
-  connectivity test and returns the result.
+  connectivity test and returns the result; `providers` selections are validated against the registry.
+- `POST /api/detect` — provider detection sweep (harness usage logs + inference port probes).
 - `POST /api/performance/clear` — wipes recorded sessions.
 - Starts/stops the sampler with the process; `SIGINT`/`SIGTERM` shut down cleanly.
 
@@ -56,7 +58,7 @@ A plain `node:http` server (no framework — the API surface is five routes). Re
 `cached(key, ttlMs, fn)` provides:
 
 - **TTL caching** per source ( Splash 10s · Claude limits 120s · Antigravity quota 120s · log
-  history 5min · local-model usage 10min ).
+  history 5min · local-model usage 10min · extra-harness history 5min · inference telemetry 30s ).
 - **In-flight deduping** — concurrent requests for a stale key share one refresh.
 - **Stale-on-error** — if a refresh fails but a previous value exists, the last good value is
   returned flagged `stale`, so the dashboard keeps working through transient source failures.
@@ -85,7 +87,11 @@ tool = one registry line with its default port(s).
 
 `lib/collectors/helpers.js` holds the shared `ccusageHistory()` runner, which normalizes ccusage's
 JSON (day rows use `date` in agent-specific mode but `period` in all-agent mode; costs live in
-`modelBreakdowns[].cost`) and aggregates per-model breakdowns with share percentages.
+`modelBreakdowns[].cost`), aggregates per-model breakdowns with share percentages, and emits
+per-day per-model maps (`dailyModels`) for timeframe-scoped shares. It also owns `nodeBin()`, which
+resolves the node binary for child spawns defensively: `process.execPath` is used only if it still
+exists on disk, else `node` on PATH — a Homebrew node upgrade replaces the Cellar directory out
+from under a long-running server, and a stale `process.execPath` makes every spawn fail with ENOENT.
 
 ### `lib/sampler.js` — serving sessions
 
